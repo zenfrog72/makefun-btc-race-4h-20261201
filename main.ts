@@ -26,23 +26,23 @@ import { runBars, type BarsState, type Batch, type OrderInput } from './vendor/m
 
 // ---- parameters (swept on the dev window; see SWEEP.md in the workspace) ----
 const WARMUP_BARS = 10;
-const UP_ENTER = 35, UP_EXIT = -10, DN_ENTER = -55, DN_EXIT = 5, REG_CONFIRM = 2;
-const STRONG60 = 95, STRONG120 = 35, STRONG_OFF = -5;
-const T_STRONG = 880, T_WEAK = 600, T_CHOP = 300, T_NEU = 650, MAX_EXP = 950;
-const PULL_DEV = 22, PULL_HI = 30;
-const BOOM_MOM10 = 35, BOOM_MOM60 = 50, PARTIAL_ENTRY = 520, BOOM_TRANCHE = 190;
+const UP_ENTER = 42, UP_EXIT = -12, DN_ENTER = -66, DN_EXIT = 5, REG_CONFIRM = 3;
+const STRONG60 = 95, STRONG120 = 23, STRONG_OFF = -5;
+const T_STRONG = 880, T_WEAK = 528, T_CHOP = 300, T_NEU = 650, MAX_EXP = 950;
+const PULL_DEV = 16, PULL_HI = 18;
+const BOOM_MOM10 = 35, BOOM_MOM60 = 50, PARTIAL_ENTRY = 316, BOOM_TRANCHE = 152;
 const GATE_CLIMB = 32, CLIMB_MOM_LO = 999, CLIMB_MOM_HI = 35; // climb entry disabled by sweep
-const DIP_DEV = 36, DIP_ADD = 140, DIP_OFF = -4;
-const RIP_DEV = 28, RIP_DEV_STRONG = 42, RIP_TRIM = 180, RIP_OFF = 8;
-const CORE_SL = 75, TRAIL = 55, TRAIL_TIGHT = 38, TRAIL_CLIMB = 36, TRAIL_TRANCHE = 450;
-const COOL_BARS = 25, ADV_TRIM = 35, ADV_TARGET = 300, ADV_EXIT = 50;
-const MILES = [40, 75, 110, 145], MILE_TRIM = 200, MILE_READD_DEV = -5;
-const REENTRY_WEAK_BARS = 40, REENTRY_DEV = 5, LOSS_SIZE_FACTOR = 0.55;
+const DIP_DEV = 36, DIP_ADD = 64, DIP_OFF = -4;
+const RIP_DEV = 42, RIP_DEV_STRONG = 82, RIP_TRIM = 144, RIP_OFF = 8;
+const CORE_SL = 90, TRAIL = 55, TRAIL_TIGHT = 22, TRAIL_CLIMB = 36, TRAIL_TRANCHE = 450;
+const COOL_BARS = 25, ADV_TRIM = 35, ADV_TARGET = 144, ADV_EXIT = 50;
+const MILES = [55, 90, 125, 160], MILE_TRIM = 200, MILE_READD_DEV = -7;
+const REENTRY_WEAK_BARS = 40, REENTRY_DEV = 5, LOSS_SIZE_FACTOR = 0.4;
 const TRANCHE = 110, BAND = 105, PACE = 1;
-const PACE_J = 90, PACE_RECENT = 16;
+const PACE_J = 90, PACE_RECENT = 18;
 const PACE_FORCE_J = 185, PACE_FORCE_THR = 21;
-const B_DEV = 40, B_SIZE = 300, B_TP1 = 50, B_TP2 = 65, B_LOCK = 15, B_SL = 35, B_MAX = 40;
-const REC_MOM10 = 28, REC_SIZE = 240;
+const B_DEV = 40, B_SIZE = 300, B_TP1 = 50, B_TP2 = 65, B_LOCK = 15, B_SL = 49, B_MAX = 40;
+const REC_MOM10 = 28, REC_SIZE = 470;
 const BUY_CAP_BPS = 200;
 const MICRO = 1_000_000n;
 const MIN_NOTIONAL = 100n * MICRO;
