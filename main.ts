@@ -356,7 +356,8 @@ await runBars({
       if (f.status !== 'filled') continue;
       tradeJs.push(j);
       if (f.side === 'buy') epCost += BigInt(f.notional_quote_units);
-      else epProc += BigInt(f.notional_quote_units) - BigInt(f.fee_quote_units);
+      // a sell fill's notional is the proceeds with the fee already deducted
+      else epProc += BigInt(f.notional_quote_units);
     }
     if (!state.positions.has(symbol) && epCost > 0n) {
       const lost = epProc < epCost;
