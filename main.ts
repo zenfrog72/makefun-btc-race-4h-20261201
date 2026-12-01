@@ -328,7 +328,7 @@ function decide(state: BarsState, symbol: string, j: number): OrderInput[] {
       const paceAdd = pacing === 1 && (gain >= -20 || dev30 <= -30);
       if (!(pull || boom || dev30 <= -pullDev + 8 || tilt > 0 || pyramid || paceAdd)) return [];
     }
-    const tr = entryMode === 'boom' && costUsdc < PARTIAL_ENTRY ? BOOM_TRANCHE : tranche;
+    const tr = entryMode === 'boom' && costUsdc < PARTIAL_ENTRY ? BOOM_TRANCHE : entryMode === 'pull' ? 110 : tranche;
     const amt = Math.min(tr, diff, cashUsdc);
     if (amt < 100) return [];
     lastTradeJ = j;
@@ -338,7 +338,8 @@ function decide(state: BarsState, symbol: string, j: number): OrderInput[] {
   const want = -diff;
   let qval = Math.min(exitTranche !== null ? exitTranche : tranche, want);
   if (qval < 100) qval = want;
-  const q = qtyForUsdc(state, symbol, qty, qval);
+  // a target at (or near) zero closes the position outright: no dust remainder
+  const q = target <= 5 ? qty : qtyForUsdc(state, symbol, qty, qval);
   lastTradeJ = j;
   return [sellOrder(state, symbol, q)];
 }
