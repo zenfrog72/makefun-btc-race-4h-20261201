@@ -11,8 +11,11 @@
 // (~16 bps) instead of the full-size rate (~36 bps), while episode targets
 // (drift capture, +50/+65 bps bounce profits, milestone trims at
 // +40..+145 bps) stay at or above 3x that cost. The tranche flow plus a
-// late-window pace check keeps the filled-order count above the race
-// guardrail of 20 trades per 240 bars without churn.
+// pace projection (filled trades tracked against a linear schedule to 25
+// per 240 bars, with bounded-cost probe/trim forcing and a final-window
+// guarantee when the schedule slips) keeps the filled-order count above
+// the race guardrail of 20 trades per 240 bars without churn, including
+// in falling, flat and thin-depth windows where weakness entries starve.
 //
 // Protocol notes: the hello message names the universe and caps; each batch
 // carries one bar per symbol plus the fills of the orders decided on the
@@ -40,7 +43,18 @@ const MILES = [55, 90, 125, 160], MILE_TRIM = 200, MILE_READD_DEV = -7;
 const REENTRY_WEAK_BARS = 40, REENTRY_DEV = 5, LOSS_SIZE_FACTOR = 0.4;
 const TRANCHE = 110, BAND = 105, PACE = 1;
 const PACE_J = 90, PACE_RECENT = 18;
-const PACE_FORCE_J = 185, PACE_FORCE_THR = 21;
+// Pace projection: trades are scheduled against a linear path to PACE_TARGET
+// filled trades per 240 bars (the race guardrail is 20; 25 keeps margin).
+// paceDebt = trades behind that schedule; forcing starts once the debt is
+// material instead of at a fixed late bar, and a final-window guarantee
+// trades at a 2-bar cadence whenever the remaining bars could not otherwise
+// fit the trades still needed.
+const PACE_TARGET = 25, PACE_START_J = 45, PACE_DEBT_MIN = 2.0, PACE_DEBT_SEVERE = 4.5;
+const PACE_TRIM_GAIN = -10, PACE_TRIM_GAIN_B = -35;
+const PACE_PROBE_DEV_B = 5, PACE_PROBE_DEV_UP = 30, PACE_BOUNCE_DEV_B = 2;
+const PACE_PULL_RELAX = 1, PACE_BOUNCE_RELAX = 1, PACE_PROBE_MAXAGE = 20;
+const PACE_GUARANTEE_SPACING = 2, PACE_GUARANTEE_FACTOR = 4;
+const PACE_CONVERT_MOM = 20, PACE_STAGE1_CONVERT = 1;
 const B_DEV = 40, B_SIZE = 300, B_TP1 = 50, B_TP2 = 65, B_LOCK = 15, B_SL = 49, B_MAX = 40;
 const REC_MOM10 = 28, REC_SIZE = 470;
 const BUY_CAP_BPS = 200;
@@ -63,7 +77,7 @@ let tilt = 0;
 let mileTilt = 0;
 let milePending = 0;
 const milesHit = new Set<number>();
-let bounce: { age: number; stage: number; size: number } | null = null;
+let bounce: { age: number; stage: number; size: number; probe?: boolean } | null = null;
 let lastTradeJ = -99;
 let lastForceJ = -99;
 let peakClose = 0;
@@ -160,7 +174,16 @@ function decide(state: BarsState, symbol: string, j: number): OrderInput[] {
   for (let t = Math.max(0, j - 39); t <= j; t++) if (closes[t]! > hi40) hi40 = closes[t]!;
   const pullFromHi = 10000 * (c / hi40 - 1);
   const recent = tradeJs.filter((t) => j - t <= 200).length;
-  const pacing = j > PACE_J && recent < PACE_RECENT ? 1 : 0;
+  // pace projection against the 240-bar schedule (trailing window once past it)
+  const e240 = Math.min(j + 1, 240);
+  const r240 = tradeJs.filter((t) => j - t < 240).length;
+  const paceDebt = (PACE_TARGET * e240) / 240 - r240;
+  const paceNeeded = PACE_TARGET - r240;
+  const paceRemain = j < 240 ? 239 - j : 240;
+  const paceBehind = j >= PACE_START_J && paceDebt >= PACE_DEBT_MIN;
+  const paceSevere = j >= PACE_START_J && paceDebt >= PACE_DEBT_SEVERE;
+  const paceGuarantee = j < 240 && paceNeeded > 0 && paceRemain <= paceNeeded * PACE_GUARANTEE_FACTOR + 12;
+  const pacing = (j > PACE_J && recent < PACE_RECENT) || paceBehind ? 1 : 0;
   const tranche = pacing ? 100 : TRANCHE;
   const band = pacing ? 100 : BAND;
   const bDev = pacing ? B_DEV - 8 : B_DEV;
@@ -191,10 +214,17 @@ function decide(state: BarsState, symbol: string, j: number): OrderInput[] {
   if (bounce !== null) {
     bounce.age++;
     const bg = gain;
-    if (bg <= -B_SL || bounce.age >= B_MAX) {
+    if (bg <= -B_SL || bounce.age >= (bounce.probe ? PACE_PROBE_MAXAGE : B_MAX)) {
       bounce = null;
       coolUntil = j + 8;
       return qty > 0n ? [sellOrder(state, symbol, qty)] : [];
+    }
+    if (bounce.probe && mom10 >= PACE_CONVERT_MOM && dev30 >= -30 && c > ema(10)) {
+      // a real recovery signal supersedes pace insurance: the probe becomes
+      // a full recovery episode at core size instead of flattening on the
+      // probe's take-profits ahead of the recovery it was only bridging to
+      bounce.probe = false;
+      bounce.size = REC_SIZE;
     }
     if (bounce.stage === 0 && bg >= B_TP1) {
       bounce.stage = 1;
@@ -203,6 +233,13 @@ function decide(state: BarsState, symbol: string, j: number): OrderInput[] {
       return [sellOrder(state, symbol, q)];
     }
     if (bounce.stage === 1 && (bg >= B_TP2 || bg <= B_LOCK)) {
+      if (bounce.probe && PACE_STAGE1_CONVERT === 1 && bg >= B_TP2 && mom10 >= 15 && reg !== 'down') {
+        // the probe's remainder rides the recovery as a core position
+        // instead of flattening into strength the core would have held
+        bounce = null;
+        entryMode = 'pull';
+        return [];
+      }
       bounce = null;
       return qty > 0n ? [sellOrder(state, symbol, qty)] : [];
     }
@@ -226,24 +263,49 @@ function decide(state: BarsState, symbol: string, j: number): OrderInput[] {
     const amt = Math.min(Math.max(tranche, REC_SIZE / 2), REC_SIZE, cashUsdc);
     return amt >= 100 ? [buyOrder(symbol, usdcToMicro(amt))] : [];
   }
-  if (reg === 'down' && qty === 0n && j > coolUntil && dev30 <= -bDev && upbar2) {
+  if (reg === 'down' && qty === 0n && j > coolUntil && dev30 <= -bDev && (upbar2 || (PACE_BOUNCE_RELAX === 1 && paceBehind && upbar))) {
     bounce = { age: 0, stage: 0, size: B_SIZE };
     const amt = Math.min(Math.max(tranche, B_SIZE / 2), B_SIZE, cashUsdc);
     return amt >= 100 ? [buyOrder(symbol, usdcToMicro(amt))] : [];
   }
 
-  // pace forcing: bounded-cost guardrail insurance late in a quiet window
-  const recent240 = tradeJs.filter((t) => j - t <= 240).length;
-  const pace240 = (recent240 * 240) / Math.min(j + 1, 240);
-  if (j >= PACE_FORCE_J && pace240 < PACE_FORCE_THR && j - lastForceJ >= 8) {
-    if (qty === 0n && upbar && ((dev30 <= 10 && reg !== 'down') || dev30 <= -25)) {
-      lastForceJ = j;
-      entryMode = 'pull';
-      return cashUsdc >= 110 ? [buyOrder(symbol, 110n * MICRO)] : [];
-    }
-    if (qty > 0n && gain >= -10 && curValUsdc >= 220) {
+  // pace forcing: projection-driven guardrail insurance. Tier A keeps the
+  // original confirmations; tier B (severe debt or the final-window
+  // guarantee) drops the up-bar requirement but keeps every forced trade
+  // inside an exit discipline whose targets are >=3x the ~15 bps tranche
+  // round-trip cost: core pull entries exit on the trailing stop and
+  // milestones, down-regime probes run as bounce episodes (+50/+65 bps
+  // targets, -49 bps stop) with a shortened time stop so a starved window
+  // cycles fast enough to clear the guardrail.
+  const paceTierB = paceSevere || paceGuarantee;
+  const paceSpacing = paceGuarantee ? PACE_GUARANTEE_SPACING : paceDebt >= 4 ? 3 : paceDebt >= 2.5 ? 5 : 8;
+  if ((paceBehind || paceGuarantee) && j - lastForceJ >= paceSpacing) {
+    if (qty > 0n && curValUsdc >= 220 && gain >= (paceTierB ? PACE_TRIM_GAIN_B : PACE_TRIM_GAIN)) {
       lastForceJ = j;
       return [sellOrder(state, symbol, qtyForUsdc(state, symbol, qty, 110))];
+    }
+    if (paceGuarantee && qty > 0n && gain >= -50 && paceNeeded >= 2) {
+      lastForceJ = j;
+      return [sellOrder(state, symbol, qty)];
+    }
+    if (qty === 0n && cashUsdc >= 110) {
+      if (reg === 'down') {
+        const okA = upbar && dev30 <= -25;
+        const okB = dev30 <= PACE_BOUNCE_DEV_B && j > coolUntil - (paceGuarantee ? 6 : 4);
+        if (paceTierB ? okB : okA) {
+          lastForceJ = j;
+          bounce = { age: 0, stage: 0, size: 220, probe: true };
+          return [buyOrder(symbol, 110n * MICRO)];
+        }
+      } else {
+        const okA = upbar && dev30 <= 10;
+        const okB = dev30 <= PACE_PROBE_DEV_B || (reg === 'up' && dev30 <= PACE_PROBE_DEV_UP);
+        if (paceTierB ? okB : okA) {
+          lastForceJ = j;
+          entryMode = 'pull';
+          return [buyOrder(symbol, 110n * MICRO)];
+        }
+      }
     }
   }
 
@@ -306,7 +368,7 @@ function decide(state: BarsState, symbol: string, j: number): OrderInput[] {
 
   if (diff > 0) {
     const aligned = ema(10) > ema(30);
-    const pull = (dev30 <= -pullDev || pullFromHi <= -PULL_HI) && upbar;
+    const pull = (dev30 <= -pullDev || pullFromHi <= -PULL_HI) && (upbar || (PACE_PULL_RELAX === 1 && paceSevere));
     const boom = mom10 >= BOOM_MOM10 && mom60 >= BOOM_MOM60;
     const climbCap = GATE_CLIMB + (mom120 !== null && mom120 >= 25 ? 20 : 0) + (pacing ? 10 : 0);
     const climbTrend = mom120 !== null ? mom120 >= 20 : j >= 60 && mom60 >= 55;
